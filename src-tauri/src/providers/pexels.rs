@@ -54,8 +54,10 @@ impl WallpaperProvider for PexelsProvider {
         // not know how many pages a search has until we ask, so if the guess
         // overshoots, the reply's total tells us the real range and one more
         // request lands on a random page inside it.
-        let mut body = search_page(client, api_key, req, 1 + random_below(FIRST_GUESS_PAGES)).await?;
-        if body.photos.is_empty() && body.total_results > 0 {
+        let mut body = search_page(client, api_key, req, 1 + random_below(
+            if req.single_attempt { 3 } else { FIRST_GUESS_PAGES }
+        )).await?;
+        if !req.single_attempt && body.photos.is_empty() && body.total_results > 0 {
             let pages = body.total_results.div_ceil(PER_PAGE).max(1);
             body = search_page(client, api_key, req, 1 + random_below(pages)).await?;
         }

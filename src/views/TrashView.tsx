@@ -1,15 +1,8 @@
 import { useState } from "react";
-import { Wallpaper, clearTrash, toggleFavorite } from "../lib/api";
-import { formatBytes } from "../lib/format";
-import WallpaperImage from "../components/WallpaperImage";
+import { Wallpaper, clearTrash } from "../lib/api";
+import HistoryView from "./HistoryView";
 
 const RETENTION_DAYS = 30;
-
-function daysLeftLabel(trashedAt: number): string {
-  const elapsed = (Date.now() / 1000 - trashedAt) / 86400;
-  const days = Math.max(1, Math.ceil(RETENTION_DAYS - elapsed));
-  return days === 1 ? "1 day left" : `${days} days left`;
-}
 
 interface Props {
   items: Wallpaper[];
@@ -79,33 +72,7 @@ export default function TrashView({ items, currentId, refresh }: Props) {
         Items are deleted automatically after {RETENTION_DAYS} days.
         {inUse && " The wallpaper on your desktop stays here until it is replaced."}
       </div>
-      <div className="grid">
-        {items.map((w) => (
-          <div className="tile" key={w.id}>
-            <WallpaperImage fileName={w.file_name} alt={w.category} />
-            <div className="meta">
-              <div style={{ fontWeight: 600 }}>{w.category}</div>
-              <div className="muted small">
-                {w.width}×{w.height} · {formatBytes(w.bytes)}
-              </div>
-              <div className="muted small">
-                {w.id === currentId
-                  ? "In use"
-                  : daysLeftLabel(w.trashed_at ?? 0)}
-              </div>
-            </div>
-            <div className="actions">
-              <button
-                className="btn grow"
-                title="Move back to favorites"
-                onClick={() => guard(() => toggleFavorite(w.id, true))}
-              >
-                Restore
-              </button>
-            </div>
-          </div>
-        ))}
-      </div>
+      <HistoryView trash items={items} currentId={currentId} refresh={refresh} />
     </>
   );
 }

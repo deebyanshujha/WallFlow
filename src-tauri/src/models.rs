@@ -32,6 +32,12 @@ pub struct Wallpaper {
     pub trashed_at: Option<i64>,
 }
 
+#[derive(Serialize)]
+pub struct WallpaperPage {
+    pub items: Vec<Wallpaper>,
+    pub total: usize,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Settings {
     pub provider: String,
@@ -57,6 +63,46 @@ pub struct Settings {
     /// and NSFW wallpapers, and lets the cache offer ones already downloaded.
     #[serde(default = "default_true")]
     pub allow_nsfw: bool,
+    #[serde(default)]
+    pub rotation_mode: RotationMode,
+    #[serde(default)]
+    pub collection_id: Option<i64>,
+    #[serde(default)]
+    pub collection_order: CollectionOrder,
+    #[serde(default)]
+    pub adaptive_appearance: bool,
+    #[serde(default)]
+    pub default_revision: u32,
+    #[serde(default, deserialize_with = "deserialize_cycle")]
+    pub cycle: crate::cycle::Cycle,
+    #[serde(default)]
+    pub personalized: bool,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RotationMode {
+    Collection,
+    Dynamic,
+    #[default]
+    #[serde(other)]
+    Interval,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CollectionOrder {
+    Sequential,
+    #[default]
+    #[serde(other)]
+    Shuffle,
+}
+
+fn deserialize_cycle<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<crate::cycle::Cycle, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(serde_json::from_value(value).unwrap_or_default())
 }
 
 fn default_true() -> bool {
@@ -81,6 +127,13 @@ impl Default for Settings {
             next_change_at: 0,
             current_wallpaper_id: None,
             allow_nsfw: true,
+            rotation_mode: RotationMode::default(),
+            collection_id: None,
+            collection_order: CollectionOrder::default(),
+            adaptive_appearance: false,
+            default_revision: 0,
+            cycle: crate::cycle::Cycle::default(),
+            personalized: false,
         }
     }
 }
@@ -92,7 +145,9 @@ impl Settings {
     /// silently turning into "anything".
     pub fn search_terms(&self) -> String {
         let q = self.search_query.trim();
-        if self.source_mode == "search" && !q.is_empty() {
+        if self.source_mode == "automatic" {
+            String::new()
+        } else if self.source_mode == "search" && !q.is_empty() {
             q.to_string()
         } else {
             self.category.trim().to_string()
@@ -102,7 +157,13 @@ impl Settings {
     /// Settings saved before `source_mode` existed treated a non-empty query
     /// as a search, so keep that meaning for them.
     pub fn normalize(&mut self) {
-        if self.source_mode != "category" && self.source_mode != "search" {
+        if !self.cycle.valid_starts() {
+            self.cycle.starts = crate::cycle::DEFAULT_STARTS;
+        }
+        if !matches!(
+            self.source_mode.as_str(),
+            "category" | "search" | "automatic"
+        ) {
             self.source_mode = if self.search_query.trim().is_empty() {
                 "category".into()
             } else {
@@ -127,6 +188,7 @@ pub struct AppStatus {
     pub screen_width: u32,
     pub screen_height: u32,
     pub has_api_key: bool,
+    pub cycle_status: Option<crate::cycle::Window>,
 }
 
 /// What a provider is asked for. Deliberately carries no user identity,
@@ -140,6 +202,7 @@ pub struct FetchRequest {
     pub height: u32,
     pub exclude_remote_ids: Vec<String>,
     pub allow_nsfw: bool,
+    pub single_attempt: bool,
 }
 
 #[cfg(test)]
@@ -153,7 +216,11 @@ mod tests {
             search_query: "  blue cars  ".into(),
             ..Settings::default()
         };
-        assert_eq!(s.search_terms(), "nature", "category mode ignores the query");
+        assert_eq!(
+            s.search_terms(),
+            "nature",
+            "category mode ignores the query"
+        );
         s.source_mode = "search".into();
         assert_eq!(s.search_terms(), "blue cars");
         s.search_query = "   ".into();

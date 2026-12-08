@@ -1,6 +1,7 @@
 import { AppStatus, changeNow, useDefaultWallpaper } from "../lib/api";
 import { formatBytes, formatSchedule } from "../lib/format";
 import WallpaperImage from "../components/WallpaperImage";
+import { PERIODS } from "../components/CycleSettings";
 
 interface Props {
   status: AppStatus;
@@ -44,7 +45,7 @@ export default function HomeView({ status, busy, setBusy, setStatus, refresh }: 
 
       <div className={statusClass}>
         {busy || status.network_active
-          ? "Downloading one wallpaper…"
+          ? status.network_active ? "Downloading one wallpaper…" : "Changing wallpaper…"
           : status.last_error ?? status.last_message ?? "Ready."}
       </div>
 
@@ -80,8 +81,17 @@ export default function HomeView({ status, busy, setBusy, setStatus, refresh }: 
       <div className="card">
         <div className="row spread">
           <span className="muted">Next scheduled change</span>
-          <strong>{formatSchedule(settings.next_change_at)}</strong>
+          <strong>{formatSchedule(status.cycle_status?.next_at ?? settings.next_change_at)}</strong>
         </div>
+        {status.cycle_status && <div className="row spread" style={{ marginTop: 6 }}>
+          <span className="muted">Dynamic Cycle</span>
+          <strong>{PERIODS[status.cycle_status.active]} · Next {PERIODS[status.cycle_status.upcoming]}</strong>
+        </div>}
+        {settings.rotation_mode === "collection" && <div className="row spread" style={{ marginTop: 6 }}>
+          <span className="muted">Rotation</span>
+          <strong>Collection · {settings.collection_order === "shuffle" ? "Shuffle" : "Sequential"}</strong>
+        </div>}
+        {settings.rotation_mode === "interval" && <>
         <div className="row spread" style={{ marginTop: 6 }}>
           <span className="muted">Source</span>
           <strong>
@@ -95,12 +105,12 @@ export default function HomeView({ status, busy, setBusy, setStatus, refresh }: 
           <span className="muted">
             {settings.source_mode === "search" && settings.search_query.trim()
               ? "Search"
-              : "Category"}
+              : settings.source_mode === "automatic" ? "Selection" : "Category"}
           </span>
           <strong>
             {settings.source_mode === "search" && settings.search_query.trim()
               ? `"${settings.search_query.trim()}"`
-              : settings.category || "Anything"}
+              : settings.source_mode === "automatic" ? "Automatic" : settings.category || "Anything"}
           </strong>
         </div>
         <div className="row spread" style={{ marginTop: 6 }}>
@@ -109,6 +119,7 @@ export default function HomeView({ status, busy, setBusy, setStatus, refresh }: 
             {status.screen_width}×{status.screen_height}
           </strong>
         </div>
+        </>}
       </div>
 
       <div className="card">

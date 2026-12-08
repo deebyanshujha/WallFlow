@@ -20,7 +20,7 @@ export default function WallpaperImage({
     }
     void wallpaperSrc(fileName).then((s) => {
       if (!cancelled) setSrc(s);
-    });
+    }, () => { if (!cancelled) setSrc(null); });
     return () => {
       cancelled = true;
     };

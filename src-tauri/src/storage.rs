@@ -1,15 +1,18 @@
 use anyhow::{anyhow, Result};
-use image::ImageEncoder;
+use image::{DynamicImage, ImageDecoder, ImageEncoder, ImageReader, Limits};
+use std::io::{BufRead, Seek};
 use std::path::{Path, PathBuf};
 
 /// Hard ceiling on a single download. A provider (or a hijacked CDN response)
 /// cannot make us stream an unbounded body onto disk.
 pub const MAX_IMAGE_BYTES: u64 = 25 * 1024 * 1024;
+pub const MAX_LOCAL_IMAGE_BYTES: u64 = 64 * 1024 * 1024;
 const MIN_IMAGE_BYTES: usize = 1024;
 
 pub struct Paths {
     pub wallpapers: PathBuf,
     pub default_dir: PathBuf,
+    pub previews: PathBuf,
     pub db: PathBuf,
 }
 
@@ -22,6 +25,7 @@ impl Paths {
         std::fs::create_dir_all(&default_dir)?;
         Ok(Self {
             db: root.join("wallflow.db"),
+            previews: root.join("previews"),
             wallpapers,
             default_dir,
         })
@@ -85,7 +89,11 @@ pub struct ValidatedImage {
 /// Re-encoding it would be a second lossy generation for no benefit — the decode
 /// has already proved the bytes are a real image, which is the security point.
 /// Only PNG is converted, because Windows handles JPEG wallpapers best.
-pub fn validate_and_normalize(bytes: &[u8], min_width: u32, min_height: u32) -> Result<ValidatedImage> {
+pub fn validate_and_normalize(
+    bytes: &[u8],
+    min_width: u32,
+    min_height: u32,
+) -> Result<ValidatedImage> {
     if bytes.len() < MIN_IMAGE_BYTES {
         return Err(anyhow!("downloaded image is too small to be valid"));
     }
@@ -94,8 +102,11 @@ pub fn validate_and_normalize(bytes: &[u8], min_width: u32, min_height: u32) -> 
     if !matches!(format, image::ImageFormat::Jpeg | image::ImageFormat::Png) {
         return Err(anyhow!("unsupported image format: {format:?}"));
     }
-    let decoded = image::load_from_memory_with_format(bytes, format)
-        .map_err(|e| anyhow!("image failed to decode: {e}"))?;
+    let decoded = decode_limited(ImageReader::with_format(
+        std::io::Cursor::new(bytes),
+        format,
+    ))
+    .map_err(|e| anyhow!("image failed to decode: {e}"))?;
 
     let (width, height) = (decoded.width(), decoded.height());
     if width < min_width || height < min_height {
@@ -127,6 +138,20 @@ pub fn validate_and_normalize(bytes: &[u8], min_width: u32, min_height: u32) -> 
     })
 }
 
+pub fn decode_limited<R: BufRead + Seek>(mut reader: ImageReader<R>) -> Result<DynamicImage> {
+    let mut limits = Limits::default();
+    limits.max_image_width = Some(16_384);
+    limits.max_image_height = Some(16_384);
+    limits.max_alloc = Some(192 * 1024 * 1024);
+    reader.limits(limits);
+    let decoder = reader.into_decoder()?;
+    let (width, height) = decoder.dimensions();
+    if u64::from(width) * u64::from(height) > 40_000_000 {
+        return Err(anyhow!("image exceeds the 40 megapixel limit"));
+    }
+    Ok(DynamicImage::from_decoder(decoder)?)
+}
+
 /// Write via a temp file + rename so a crash mid-write can never leave a
 /// half-written file that later gets set as the wallpaper.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
@@ -134,4 +159,12 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
     std::fs::write(&tmp, bytes)?;
     std::fs::rename(&tmp, path)?;
     Ok(())
+}
+
+pub fn remove_file(path: &Path) -> Result<()> {
+    match std::fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error.into()),
+    }
 }

@@ -1,12 +1,16 @@
+mod collections;
 mod commands;
+mod cycle;
 mod db;
 mod engine;
 mod models;
 mod platform;
+mod previews;
 mod providers;
 mod scheduler;
 mod secrets;
 mod storage;
+mod taste;
 
 use crate::engine::{AppState, Runtime};
 use anyhow::Result;
@@ -62,7 +66,10 @@ pub fn refresh_tray(app: &AppHandle) {
     };
     let _ = items.current.set_text(current);
 
-    let next = match status.settings.next_change_at {
+    let next = match status
+        .cycle_status
+        .map_or(status.settings.next_change_at, |w| w.next_at)
+    {
         0 => "Next: not scheduled".to_string(),
         ts => match Local.timestamp_opt(ts, 0).single() {
             Some(t) => format!("Next: {}", t.format("%a %d %b, %H:%M")),
@@ -89,7 +96,16 @@ pub fn run() {
             commands::get_status,
             commands::get_history,
             commands::get_favorites,
+            commands::get_favorites_page,
             commands::get_trash,
+            commands::find_wallpapers,
+            previews::get_thumbnail,
+            previews::get_adaptive_accent,
+            collections::get_collections,
+            collections::get_wallpaper_collections,
+            collections::get_collection_wallpapers,
+            collections::edit_collection,
+            taste::reset_taste,
             commands::change_now,
             commands::set_wallpaper_by_id,
             commands::toggle_favorite,
@@ -104,7 +120,23 @@ pub fn run() {
         .setup(|app| {
             let data_dir = app.path().app_local_data_dir()?;
             let paths = storage::Paths::new(data_dir)?;
-            let conn = db::open(&paths.db)?;
+            let (conn, upgraded, wants_autostart) =
+                match db::open(&paths.db).and_then(|(conn, upgraded)| {
+                    let settings = db::load_settings(&conn)?;
+                    Ok((conn, upgraded, settings.start_with_windows))
+                }) {
+                    Ok(database) => database,
+                    Err(error) => {
+                        use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
+                        let handle = app.handle().clone();
+                        app.dialog()
+                            .message(format!("{error:#}"))
+                            .title("WallFlow could not open its library")
+                            .kind(MessageDialogKind::Error)
+                            .show(move |_| handle.exit(1));
+                        return Ok(());
+                    }
+                };
 
             let mut bundled_default = app
                 .path()
@@ -132,15 +164,13 @@ pub fn run() {
                 client,
                 runtime: Mutex::new(Runtime::default()),
                 bundled_default,
+                change: tokio::sync::Mutex::new(()),
+                upgraded_this_launch: upgraded,
             });
             app.manage(state.clone());
 
             // Keep the OS registration in step with the saved preference, in case
             // it was changed outside the app or the install was moved.
-            let wants_autostart = {
-                let conn = state.conn.lock().unwrap();
-                db::load_settings(&conn).map(|s| s.start_with_windows).unwrap_or(false)
-            };
             let handle = app.handle();
             if handle.autolaunch().is_enabled().unwrap_or(false) != wants_autostart {
                 let _ = set_autostart(handle, wants_autostart);
@@ -155,7 +185,7 @@ pub fn run() {
                 show_panel(handle);
             }
 
-            scheduler::spawn(handle.clone(), state);
+            scheduler::spawn(handle.clone(), state, upgraded);
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -175,9 +205,7 @@ fn change_wallpaper_from_tray(app: &AppHandle) {
     if let Some(state) = app.try_state::<Arc<AppState>>() {
         let state = state.inner().clone();
         tauri::async_runtime::spawn(async move {
-            state.runtime.lock().unwrap().online_attempt_failed_at = None;
             scheduler::run_due_change(&handle, &state, true).await;
-            refresh_tray(&handle);
         });
     }
 }

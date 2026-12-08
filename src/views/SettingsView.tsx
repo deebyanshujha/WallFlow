@@ -1,13 +1,17 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import {
   AppStatus,
+  Collection,
   Settings,
+  getCollections,
+  resetTaste,
   saveSettings,
   setApiKey,
   setDefaultWallpaper,
 } from "../lib/api";
 import { formatBytes } from "../lib/format";
+import CycleSettings from "../components/CycleSettings";
 
 interface Props {
   status: AppStatus;
@@ -55,12 +59,34 @@ export default function SettingsView({ status, setStatus, refresh }: Props) {
   const [apiKeyDraft, setApiKeyDraft] = useState("");
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [collections, setCollections] = useState<Collection[]>([]);
+  const [confirmReset, setConfirmReset] = useState(false);
+  const saved = useRef(status.settings);
 
-  useEffect(() => setDraft(status.settings), [status.settings]);
+  useEffect(() => {
+    const previous = saved.current;
+    saved.current = status.settings;
+    setDraft(current => {
+      const next = { ...status.settings };
+      for (const key of Object.keys(next) as (keyof Settings)[]) {
+        if (JSON.stringify(current[key]) !== JSON.stringify(previous[key])) {
+          Object.assign(next, { [key]: current[key] });
+        }
+      }
+      return next;
+    });
+  }, [status.settings]);
+  useEffect(() => {
+    void getCollections().then(setCollections).catch(e => setError(String(e)));
+  }, []);
 
   const dirty = JSON.stringify(draft) !== JSON.stringify(status.settings);
   const searching = draft.source_mode === "search";
-  const searchMissing = searching && !draft.search_query.trim();
+  const automatic = draft.source_mode === "automatic";
+  const searchMissing = draft.rotation_mode === "interval" && searching && !draft.search_query.trim();
+  const invalidCycle = draft.rotation_mode === "dynamic" &&
+    (draft.cycle.starts.some((start, i, all) => i > 0 && start <= all[i - 1]) ||
+      draft.cycle.sources.some(source => source.kind !== "automatic" && !source.id));
   const keyOptional = PROVIDERS.find((p) => p.id === draft.provider)?.keyOptional ?? false;
 
   function update<K extends keyof Settings>(key: K, value: Settings[K]) {
@@ -80,7 +106,9 @@ export default function SettingsView({ status, setStatus, refresh }: Props) {
 
   const onSave = () =>
     guard(async () => {
-      setStatus(await saveSettings(draft));
+      const updated = await saveSettings(draft);
+      setDraft(updated.settings);
+      setStatus(updated);
       return "Settings saved.";
     });
 
@@ -129,28 +157,28 @@ export default function SettingsView({ status, setStatus, refresh }: Props) {
           </select>
         </div>
 
-        <div className="field">
+        {draft.rotation_mode === "interval" && <div className="field">
           <label>Find wallpapers by</label>
-          <div className="segmented" role="tablist">
+          <div className="segmented row wrap" aria-label="Wallpaper selection method">
             <button
-              role="tab"
-              aria-selected={!searching}
-              className={searching ? "" : "active"}
+              aria-pressed={!searching && !automatic}
+              className={searching || automatic ? "" : "active"}
               onClick={() => update("source_mode", "category")}
             >
               Category
             </button>
             <button
-              role="tab"
-              aria-selected={searching}
+              aria-pressed={searching}
               className={searching ? "active" : ""}
               onClick={() => update("source_mode", "search")}
             >
               My own search
             </button>
+            <button aria-pressed={automatic} className={automatic ? "active" : ""}
+              onClick={() => update("source_mode", "automatic")}>Automatic</button>
           </div>
 
-          {searching ? (
+          {!automatic && (searching ? (
             <input
               type="text"
               placeholder="e.g. blue cars, rainy tokyo street, cyberpunk"
@@ -170,9 +198,10 @@ export default function SettingsView({ status, setStatus, refresh }: Props) {
                 </option>
               ))}
             </select>
-          )}
+          ))}
           <div className="muted small" style={{ marginTop: 4 }}>
-            {searching
+            {automatic ? (draft.personalized ? "Uses your local wallpaper preferences." : "Uses a mix from your provider.")
+              : searching
               ? searchMissing
                 ? "Type what you want to see."
                 : `Next wallpaper will be searched for "${draft.search_query.trim()}".`
@@ -181,7 +210,7 @@ export default function SettingsView({ status, setStatus, refresh }: Props) {
                 : "Next wallpaper can be anything — the widest random mix."}{" "}
             Sent only when a wallpaper is actually fetched.
           </div>
-        </div>
+        </div>}
 
         {draft.provider !== "local" && (
           <div className="field">
@@ -236,7 +265,36 @@ export default function SettingsView({ status, setStatus, refresh }: Props) {
 
       <div className="card">
         <h2>Schedule</h2>
-        <div className="field-row">
+        <label className="field schedule-field">
+          Rotation mode
+          <select value={draft.rotation_mode}
+            onChange={e => update("rotation_mode", e.target.value as Settings["rotation_mode"])}>
+            <option value="interval">Standard rotation</option>
+            <option value="collection" disabled={!collections.length}>Collection rotation</option>
+            <option value="dynamic">Dynamic Cycle</option>
+          </select>
+        </label>
+        {draft.rotation_mode === "collection" && <div className="field-row">
+          <label className="field">
+            Collection
+            <select value={draft.collection_id ?? ""} onChange={e => update("collection_id", Number(e.target.value) || null)}>
+              <option value="">Choose a collection</option>
+              {collections.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
+            </select>
+          </label>
+          <label className="field">
+            Order
+            <select value={draft.collection_order}
+              onChange={e => update("collection_order", e.target.value as Settings["collection_order"])}>
+              <option value="shuffle">Shuffle</option>
+              <option value="sequential">Sequential</option>
+            </select>
+          </label>
+        </div>}
+        {draft.rotation_mode === "dynamic" ? (
+          <CycleSettings cycle={draft.cycle} status={status.cycle_status} collections={collections}
+            change={cycle => update("cycle", cycle)} />
+        ) : <div className="field-row">
           <div className="field">
             <label>Change wallpaper</label>
             <select
@@ -260,7 +318,7 @@ export default function SettingsView({ status, setStatus, refresh }: Props) {
               onChange={(e) => update("preferred_hour", Number(e.target.value))}
             />
           </div>
-        </div>
+        </div>}
       </div>
 
       <div className="card">
@@ -305,7 +363,7 @@ export default function SettingsView({ status, setStatus, refresh }: Props) {
         </div>
         <div className="muted small">
           Current usage: {formatBytes(status.storage_used_bytes)}. These limits apply to
-          History only. Favorites have no limit, and the current wallpaper and your default
+          History only. Favorites and collections have no limit, and the current wallpaper and your default
           are never deleted. Removed favorites stay in Trash for 30 days.
         </div>
       </div>
@@ -329,17 +387,46 @@ export default function SettingsView({ status, setStatus, refresh }: Props) {
             <option value="dark">Dark</option>
           </select>
         </div>
+        <label className="field schedule-field">
+          Appearance
+          <select value={draft.adaptive_appearance ? "adaptive" : "default"}
+            onChange={e => update("adaptive_appearance", e.target.value === "adaptive")}>
+            <option value="default">Default appearance</option>
+            <option value="adaptive">Adaptive appearance</option>
+          </select>
+        </label>
+      </div>
+
+      <div className="card">
+        <h2>Wallpaper recommendations</h2>
+        <label className="toggle field">
+          <input type="checkbox" checked={draft.personalized}
+            onChange={event => update("personalized", event.target.checked)} />
+          Personalize recommendations
+        </label>
+        <p className="muted small">
+          WallFlow learns on this device. Recommendations guide Automatic and Anything sources and Dynamic Cycle periods set to Automatic.
+        </p>
+        {confirmReset ? <div className="row wrap">
+          <button className="btn danger" onClick={() => {
+            setConfirmReset(false);
+            void guard(async () => { await resetTaste(); return "Learned preferences reset."; });
+          }}>Clear learned preferences</button>
+          <button className="btn" onClick={() => setConfirmReset(false)}>Cancel</button>
+        </div> : <button className="btn" onClick={() => setConfirmReset(true)}>Reset learned preferences</button>}
       </div>
 
       <div className="row">
-        <button className="btn primary" onClick={onSave} disabled={!dirty || searchMissing}>
+        <button className="btn primary" onClick={onSave}
+          disabled={!dirty || searchMissing || invalidCycle || (draft.rotation_mode === "collection" && !draft.collection_id)}>
           {dirty ? "Save settings" : "Saved"}
         </button>
         {dirty && (
           <span className="muted small">
             {searchMissing
               ? "Enter a search, or switch back to Category."
-              : "You have unsaved changes."}
+              : invalidCycle ? "Choose each period’s source and enter start times in order."
+                : "You have unsaved changes."}
           </span>
         )}
       </div>

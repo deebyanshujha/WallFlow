@@ -54,7 +54,7 @@ impl WallpaperProvider for WallhavenProvider {
         match self.search(client, Some(api_key), req).await {
             // Every candidate being a repeat is not a failure; the engine
             // retries with a new seed, still including NSFW.
-            Err(e) if !e.is::<NothingNew>() => {
+            Err(e) if !req.single_attempt && !e.is::<NothingNew>() => {
                 eprintln!("Wallhaven keyed search failed ({e}); retrying without the key");
                 self.search(client, None, req).await
             }
@@ -183,6 +183,7 @@ mod tests {
 
     fn req(terms: &str) -> FetchRequest {
         FetchRequest {
+            single_attempt: false,
             terms: terms.into(),
             width: 2560,
             height: 1440,
